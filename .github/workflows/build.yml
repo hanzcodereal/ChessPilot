@@ -1,0 +1,70 @@
+name: Build ChessPilot Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Setup Android SDK
+      uses: android-actions/setup-android@v3
+      with:
+        packages: platform-tools
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.7'
+
+    - name: Read version
+      run: echo "VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_ENV"
+
+    - name: Download Stockfish (Android arm64 universal)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir -p sf app/src/main/jniLibs/arm64-v8a
+        for tag in $(gh release list -R official-stockfish/Stockfish -L 30 --json tagName -q '.[].tagName'); do
+          if gh release download "$tag" -R official-stockfish/Stockfish -p 'stockfish-android-arm64-universal*' -D sf 2>/dev/null; then
+            echo "Downloaded engine from release $tag"
+            break
+          fi
+        done
+        for f in sf/*.tar sf/*.tar.gz; do [ -e "$f" ] && tar -xf "$f" -C sf; done
+        BIN=$(find sf -type f -name 'stockfish-android-arm64-universal' | head -n 1)
+        test -n "$BIN" || { echo "Stockfish binary not found"; exit 1; }
+        cp "$BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
+        chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
+
+    - name: Build Release APK
+      run: gradle assembleRelease --stacktrace
+
+    - name: Locate APK
+      run: |
+        APK=$(find app/build/outputs/apk/release -name '*-universal-release.apk' | head -n 1)
+        test -n "$APK" || { echo "APK not found"; exit 1; }
+        echo "APK=$APK" >> "$GITHUB_ENV"
+
+    - name: Publish Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ env.VERSION }}
+        target_commitish: ${{ github.sha }}
+        name: ChessPilot ${{ env.VERSION }}
+        generate_release_notes: true
+        files: ${{ env.APK }}
+        fail_on_unmatched_files: true
